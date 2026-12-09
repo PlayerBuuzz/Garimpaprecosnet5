@@ -48,7 +48,28 @@ function render(){const c=counts(filtered),n=filtered.length;const def=[['total'
 function sortValue(r,k){const v=r[k];if(v===''||v==null)return null;if(k==='% HORAS REAIS')return percentage(v);if(k.startsWith('DATA ')){if(typeof v==='number')return v;const s=textVal(v),m=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);const t=m?Date.UTC(+m[3],+m[2]-1,+m[1]):Date.parse(s);return isNaN(t)?s:t/86400000+(date1904?24107:25569)}if(['DIAS ABERTO','HRS/KM LIMITE','VIDA REAL','HORAS RESTANTES','TEMPO (MESES)'].includes(k))return numberValue(v)??textVal(v);return textVal(v)}
 function sortedRows(){if(!sortKey)return filtered;return [...filtered].sort((a,b)=>{const x=sortValue(a,sortKey),y=sortValue(b,sortKey);if(x===null)return y===null?0:1;if(y===null)return -1;return sortDir*(typeof x==='number'&&typeof y==='number'?x-y:String(x).localeCompare(String(y),'pt-BR',{numeric:true,sensitivity:'base'}))})}
 function renderTable(){const h=$('thead'),body=$('tbody');h.replaceChildren();body.replaceChildren();for(const [k,l] of COLS){const th=el('th');th.scope='col';if(k===sortKey)th.setAttribute('aria-sort',sortDir===1?'ascending':'descending');const b=el('button');b.type='button';b.append(el('span',null,l),el('span','sort',k===sortKey?(sortDir===1?'↑':'↓'):'↕'));b.onclick=()=>{sortDir=sortKey===k?-sortDir:1;sortKey=k;page=1;renderTable()};th.append(b);h.append(th)}const n=filtered.length,pages=Math.max(1,Math.ceil(n/pageSize));page=Math.min(page,pages);const start=(page-1)*pageSize;if(!n){const tr=el('tr'),td=el('td','empty-table',loaded?'Nenhum registro encontrado. Ajuste os filtros ou a busca.':'Aguardando a planilha Controle.xlsx na pasta publicada.');td.colSpan=COLS.length;tr.append(td);body.append(tr)}else for(const r of sortedRows().slice(start,start+pageSize)){const g=classify(r.STATUS),tr=el('tr',g==='atrasado'?'late':g==='andamento'?'working':'');for(const [k] of COLS){const td=el('td'),v=r[k],shown=display(k,v);if(k==='STATUS'){td.append(el('span','status '+g,shown||'Sem status'))}else if(k==='% HORAS REAIS'&&percentage(v)!==null){const p=percentage(v),wrap=el('div','progress-cell'),track=el('span','progress-track'),fill=el('span','progress-fill');fill.style.width=Math.min(100,Math.max(0,p))+'%';track.append(fill);wrap.append(track,el('span',null,shown));td.append(wrap)}else{td.textContent=shown||'—';if(k==='HORAS RESTANTES'&&numberValue(v)!==null&&numberValue(v)<0)td.classList.add('negative')}tr.append(td)}body.append(tr)}$('range').textContent=n?'Exibindo '+fmt.format(start+1)+'–'+fmt.format(Math.min(start+pageSize,n))+' de '+fmt.format(n)+' registros':'0 registros';$('tableSub').textContent=loaded?fmt.format(n)+' registros no recorte atual':'Aguardando leitura automática da base.';$('pageLabel').textContent=page+' / '+pages;$('prev').disabled=page<=1;$('next').disabled=page>=pages}
-function loadWorkbook(wb,name,preserve=false){const sheet=wb.Sheets.CONTROLE;if(!sheet)throw Error('A aba CONTROLE não foi encontrada. Confira o nome da aba no Excel.');const matrix=XLSX.utils.sheet_to_json(sheet,{header:1,defval:'',blankrows:false,raw:true});if(!matrix.length)throw Error('A aba CONTROLE está vazia.');const original=matrix[0].map(textVal),known=[...new Set([...COLS.map(c=>c[0]),...FILTERS])];const aliases=new Map(known.map(k=>[norm(k),k]));const used=new Set();const cols=original.map((v,i)=>{let k=aliases.get(norm(v))||v||'COLUNA '+(i+1);const base=k;let s=2;while(used.has(k))k=base+'_'+s++;used.add(k);return k});if(!cols.includes('STATUS'))throw Error('A coluna STATUS não foi encontrada na primeira linha da aba CONTROLE.');const data=matrix.slice(1).filter(row=>row.some(v=>v!==''&&v!=null)).map(row=>Object.fromEntries(cols.map((k,i)=>[k,row[i]??''])));setData(data,cols,name,false,!!wb.Workbook?.WBProps?.date1904,preserve);const missing=known.filter(k=>!cols.includes(k));alertMessage(missing.length?'Colunas não encontradas (serão exibidas em branco): '+missing.join(', '):'')}
+// Resolve the intended sheet without silently choosing an unrelated one.
+function findControlSheet(wb){
+ const names=wb.SheetNames||Object.keys(wb.Sheets||{});
+ const canonical=x=>norm(x).replace(/[\s\u200B-\u200D\u2060\uFEFF]/g,'');
+ if(names.includes('CONTROLE')&&wb.Sheets?.CONTROLE)return 'CONTROLE';
+ const matches=names.filter(n=>canonical(n)==='CONTROLE');
+ if(matches.length===1&&wb.Sheets?.[matches[0]])return matches[0];
+ if(matches.length>1)throw Error('Há mais de uma aba correspondente a CONTROLE. Abas recebidas: '+names.map(n=>JSON.stringify(n)).join(', '));
+ throw Error('A aba CONTROLE não foi encontrada no arquivo publicado. Abas recebidas: '+(names.length?names.map(n=>JSON.stringify(n)).join(', '):'(nenhuma)')+'. Confira se o Excel publicado é o mesmo que você usa no computador.');
+}
+function readPublishedWorkbook(data,response){
+ const bytes=new Uint8Array(data);
+ if(!bytes.length)throw Error('O arquivo publicado está vazio.');
+ const head=new TextDecoder().decode(bytes.subarray(0,512)).trim();
+ if(head.startsWith('version https://git-lfs.github.com/spec/v1'))throw Error('O GitHub entregou apenas um ponteiro Git LFS, não a planilha Excel. O GitHub Pages não fornece o conteúdo do LFS diretamente.');
+ if(/^<(?:!doctype\s+html|html|head|body|\?xml)/i.test(head)||/text\/html/i.test(response.headers.get('content-type')||''))throw Error('O endereço retornou uma página HTML em vez da planilha. Confira a publicação de Controle.xlsx.');
+ const zip=bytes[0]===0x50&&bytes[1]===0x4b&&((bytes[2]===3&&bytes[3]===4)||(bytes[2]===5&&bytes[3]===6)||(bytes[2]===7&&bytes[3]===8));
+ const ole=[0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1].every((v,i)=>bytes[i]===v);
+ if(!zip&&!ole)throw Error('O arquivo recebido não tem a assinatura de uma planilha Excel válida. Tamanho recebido: '+fmt.format(bytes.length)+' bytes. Confira o arquivo publicado no GitHub.');
+ try{return XLSX.read(data,{type:'array'});}catch(e){throw Error('Não foi possível interpretar o Excel publicado ('+fmt.format(bytes.length)+' bytes): '+e.message);}
+}
+function loadWorkbook(wb,name,preserve=false){const sheetName=findControlSheet(wb);const sheet=wb.Sheets[sheetName];const matrix=XLSX.utils.sheet_to_json(sheet,{header:1,defval:'',blankrows:false,raw:true});if(!matrix.length)throw Error('A aba CONTROLE está vazia.');const original=matrix[0].map(textVal),known=[...new Set([...COLS.map(c=>c[0]),...FILTERS])];const aliases=new Map(known.map(k=>[norm(k),k]));const used=new Set();const cols=original.map((v,i)=>{let k=aliases.get(norm(v))||v||'COLUNA '+(i+1);const base=k;let s=2;while(used.has(k))k=base+'_'+s++;used.add(k);return k});if(!cols.includes('STATUS'))throw Error('A coluna STATUS não foi encontrada na primeira linha da aba CONTROLE.');const data=matrix.slice(1).filter(row=>row.some(v=>v!==''&&v!=null)).map(row=>Object.fromEntries(cols.map((k,i)=>[k,row[i]??''])));setData(data,cols,name,false,!!wb.Workbook?.WBProps?.date1904,preserve);const missing=known.filter(k=>!cols.includes(k));alertMessage(missing.length?'Colunas não encontradas (serão exibidas em branco): '+missing.join(', '):'')}
 // Edite apenas este nome se a planilha publicada tiver outro nome.
 const SOURCE_FILE = 'Controle.xlsx';
 const REFRESH_MS = 60_000;
@@ -70,7 +91,7 @@ async function refreshSource(){
   const data=await response.arrayBuffer();
   if(!equalBytes(lastBytes,data)){
    const oldPage=page;
-   const wb=XLSX.read(data,{type:'array'});
+   const wb=readPublishedWorkbook(data,response);
    loadWorkbook(wb,SOURCE_FILE,loaded);
    workbookWarning=$('alert').textContent;
    page=oldPage;renderTable();lastBytes=data;
